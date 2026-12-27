@@ -1,0 +1,2 @@
+# Contributing
+Use fictional sample records only. Please describe the use case and steps to reproduce a bug, including expected and actual behaviour. Do not post real customer information or bank details. Before submitting a pull request, run `node build.cjs` and `node --test ledger.test.cjs`; include tests for changes to stock, financial calculations, or validation. Prefer readable code, accessible controls, and dependencies only when justified. All contributions are licensed under MIT.

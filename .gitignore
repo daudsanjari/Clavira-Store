@@ -1,0 +1,5 @@
+node_modules/
+*.log
+clavira-backup-*.json
+clavira-*.csv
+test-results/
