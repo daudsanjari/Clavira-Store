@@ -14,6 +14,7 @@
 </nav>
 <main>
 <div id="message" role="status" class="message" hidden></div>
+<button id="retryStorage" type="button" hidden>Retry browser storage</button>
 <section id="overview" role="tabpanel">
 <h2>Overview</h2><p>All recorded activity, independent of cash received.</p>
 <div id="cards" class="cards"></div>
@@ -37,8 +38,8 @@
 <section id="backup" role="tabpanel" hidden><h2>Backup and settings</h2><p>Records stay in your browser profile. Save regular JSON backups before switching devices, clearing browser data or updating this file. No data is sent to Clavira.</p><div class="panel"><h3>Currency</h3><label>Currency <select id="currency"><option>AED</option><option>USD</option><option>INR</option><option>EUR</option><option>GBP</option><option>SAR</option></select></label><p class="muted">Currency can be set only for an empty ledger. No automatic FX conversions.</p></div>
 <div class="panel"><h3>Export</h3><div class="actions"><button id="exportJson" class="primary">Download JSON backup</button><button id="exportStock">Stock CSV</button><button id="exportSales">Sales CSV</button><button id="exportLedger">Full ledger CSV</button></div></div>
 <div class="panel"><h3>Restore a backup</h3><p>Restoring replaces the current ledger. First download your current backup. Only choose a JSON file you trust.</p><input type="file" id="importFile" accept=".json,application/json" aria-label="Select backup file"><button id="restoreButton" type="button">Validate &amp; restore</button></div>
-<div class="panel"><h3>About</h3><p>Clavira Stockbook v0.1.0 · MIT license. This is a compact single-device operational ledger, not certified accounting, tax, payroll or invoicing software.</p></div></section>
-</main><footer>Clavira Stockbook · v0.1.0 · No third-party trackers</footer>
+<div class="panel"><h3>About</h3><p>Clavira Stockbook v0.1.1 · MIT license. This is a compact single-device operational ledger, not certified accounting, tax, payroll or invoicing software.</p></div></section>
+</main><footer>Clavira Stockbook · v0.1.1 · No third-party trackers</footer>
 <script>/* SPDX-License-Identifier: MIT */
 (function (root, factory) {
   const api = factory();
@@ -156,16 +157,65 @@
   return {blank,cents,money,date,project,append,csv,restore};
 });
 </script><script>/* SPDX-License-Identifier: MIT */
+(function(root,factory){
+  const api=factory();
+  if(typeof module==="object"&&module.exports)module.exports=api;
+  else root.ClaviraPersistence=api;
+})(typeof globalThis!=="undefined"?globalThis:this,function(){
+  "use strict";
+  function create({read,write,validate,blank,lock}){
+    let raw, db=blank(), blocked=true;
+    function snapshot(){return {raw,db,blocked};}
+    function refresh(){
+      try{
+        raw=read();
+        db=raw===null?blank():validate(raw);
+        blocked=false;
+      }catch(e){blocked=true;throw e;}
+      return snapshot();
+    }
+    async function save(expected,next,{restore=false}={}){
+      const work=()=>{
+        let current;
+        try{current=read();}catch(e){blocked=true;throw new Error("Browser storage is unavailable. Nothing was saved.");}
+        if(current!==expected){
+          // Never act on the stale storage event payload: read the actual current snapshot.
+          try{refresh();}catch(e){}
+          throw new Error("Ledger changed in another tab. Review the latest data and try again. Nothing was saved.");
+        }
+        if(blocked&&!restore)throw new Error("Restore a valid backup or repair browser storage first.");
+        const encoded=JSON.stringify(next), valid=validate(encoded);
+        try{write(encoded);}catch(e){throw new Error("Browser storage could not save. Your input has not been cleared. Free up storage or check browser permissions, then try again.");}
+        raw=encoded;db=valid;blocked=false;
+        return snapshot();
+      };
+      // Web Locks serializes cooperating tabs on this origin. The fallback is
+      // best-effort freshness detection, not atomic across simultaneous writers.
+      return lock?lock(work):work();
+    }
+    return {snapshot,refresh,save};
+  }
+  return {create};
+});
+</script><script>/* SPDX-License-Identifier: MIT */
 (function(){
 "use strict";
 const L=ClaviraLedger, KEY="clavira-stockbook.v1";
 const $=id=>document.getElementById(id);
-let db=L.blank(), blocked=false;
+let db=L.blank(), blocked=false, busy=false;
+const persistence=ClaviraPersistence.create({
+ read:()=>localStorage.getItem(KEY),write:value=>localStorage.setItem(KEY,value),
+ validate:L.restore,blank:L.blank,
+ lock:typeof navigator.locks?.request==="function"?work=>navigator.locks.request(KEY,work):null
+});
+function adopt(){const state=persistence.snapshot();db=state.db;blocked=state.blocked;}
+function refresh(){try{persistence.refresh();}finally{adopt();}}
+async function save(expected,next,restore=false){try{await persistence.save(expected,next,{restore});}finally{adopt();}}
 const today=()=>{const d=new Date();return [d.getFullYear(),String(d.getMonth()+1).padStart(2,"0"),String(d.getDate()).padStart(2,"0")].join("-");};
 function message(text,error=false){const el=$("message");el.textContent=text;el.hidden=false;el.classList.toggle("error",error);}
-try{const stored=localStorage.getItem(KEY);if(stored)db=L.restore(stored);}
-catch(e){blocked=true;message("Saved data could not be read. No changes will be saved until you restore a valid backup. "+e.message,true);}
-function save(next){localStorage.setItem(KEY,JSON.stringify(next));db=next;blocked=false;}
+try{refresh();}
+catch(e){blocked=true;message("Saved data could not be read. No changes will be saved until storage is readable or a valid backup is restored. "+e.message,true);}
+
 function format(v){return db.currency+" "+new Intl.NumberFormat(undefined,{minimumFractionDigits:2,maximumFractionDigits:2}).format(v/100);}
 function table(id,headers,rows){const t=$(id);t.replaceChildren();const head=t.createTHead().insertRow();headers.forEach(h=>{const th=document.createElement("th");th.scope="col";th.textContent=h;head.append(th);});const body=t.createTBody();if(!rows.length){const td=body.insertRow().insertCell();td.colSpan=headers.length;td.textContent="Nothing recorded yet.";td.className="muted";return;}for(const r of rows){const tr=body.insertRow();for(const item of r){const td=tr.insertCell();if(typeof item==="object"){td.textContent=item.text;td.className=item.className||"";}else td.textContent=String(item??"");}}}
 function options(select,items,placeholder){const val=select.value;select.replaceChildren();select.append(new Option(placeholder,""));for(const item of items)select.append(new Option(item.label,item.value));if(items.some(i=>i.value===val))select.value=val;}
@@ -186,14 +236,19 @@ table("salesTable",["Date","SKU","Qty","Sale","Paid","Due","Gross profit","Refer
 table("expenseTable",["Date","Category","Amount","Note"],v.rows.filter(e=>e.type==="expense").slice().reverse().map(e=>[e.date,e.category,format(e.amount),e.note||""]));
 document.querySelectorAll(".productSelect").forEach(select=>options(select,sorted.map(p=>({value:p.sku,label:p.sku+" · "+p.name+" ("+p.qty+" in stock)"})),"Choose a product"));
 options($("saleSelect"),due.map(s=>({value:s.id,label:s.date+" · "+s.sku+" · "+format(s.total-s.paid)+" due · "+(s.note||s.id.slice(0,8))})),"Choose an unpaid sale");
-$("currency").value=db.currency;$("currency").disabled=!!db.entries.length||blocked;
-document.querySelectorAll("form button").forEach(b=>b.disabled=blocked);
+$("currency").value=db.currency;$("currency").disabled=!!db.entries.length||blocked||busy;
+document.querySelectorAll("form button").forEach(b=>b.disabled=blocked||busy);
+document.querySelectorAll("form input,form select,form textarea").forEach(input=>input.disabled=busy);
+$("importFile").disabled=busy;
+$("restoreButton").disabled=busy;
+$("retryStorage").hidden=!blocked;$("retryStorage").disabled=busy;
 }
 for(const button of document.querySelectorAll("nav [data-page]"))button.addEventListener("click",()=>{document.querySelectorAll("nav [data-page]").forEach(b=>b.setAttribute("aria-selected",String(b===button)));document.querySelectorAll("main section").forEach(s=>s.hidden=s.id!==button.dataset.page);});
 for(const input of document.querySelectorAll("input[type=date]"))input.value=today();
-for(const form of document.querySelectorAll("form[data-type]"))form.addEventListener("submit",e=>{
-e.preventDefault();try{
+for(const form of document.querySelectorAll("form[data-type]"))form.addEventListener("submit",async e=>{
+e.preventDefault();if(busy)return;try{
 if(blocked)throw Error("Restore a valid backup or repair browser storage first.");
+const expected=persistence.snapshot().raw;
 const f=Object.fromEntries(new FormData(form)), type=form.dataset.type;
 const entry={id:globalThis.crypto?.randomUUID?.()||Date.now().toString(36)+"-"+Math.random().toString(36).slice(2),type,date:f.date,note:f.note||""};
 if(type==="product")Object.assign(entry,{sku:f.sku.trim().toUpperCase(),name:f.name,min:Number(f.min)});
@@ -202,17 +257,32 @@ if(type==="sale")Object.assign(entry,{sku:f.sku,qty:Number(f.qty),unitPrice:L.ce
 if(type==="payment")Object.assign(entry,{saleId:f.saleId,amount:L.cents(f.amount)});
 if(type==="expense")Object.assign(entry,{category:f.category,amount:L.cents(f.amount)});
 if(type==="adjustment")Object.assign(entry,{sku:f.sku,qty:Number(f.qty)});
-save(L.append(db,entry));form.reset();form.querySelector("[name=date]").value=today();render();message("Saved "+type+".");
-}catch(err){message(err.message,true);}
+const next=L.append(db,entry);busy=true;render();
+await save(expected,next);form.reset();form.querySelector("[name=date]").value=today();message("Saved "+type+".");
+}catch(err){message(err.message,true);}finally{busy=false;render();}
 });
 $("stockSearch").addEventListener("input",render);$("salesSearch").addEventListener("input",render);
-$("currency").addEventListener("change",()=>{try{const n={...db,currency:$("currency").value};L.project(n);save(n);render();message("Currency saved.");}catch(e){message(e.message,true);}});
+$("currency").addEventListener("change",async()=>{if(busy)return;try{
+const expected=persistence.snapshot().raw,n={...db,currency:$("currency").value};L.project(n);
+busy=true;render();await save(expected,n);message("Currency saved.");
+}catch(e){message(e.message,true);}finally{busy=false;render();}});
+$("retryStorage").addEventListener("click",()=>{
+ if(busy)return;
+ try{refresh();render();message("Storage is available. Review your entry before saving.");}
+ catch(err){render();message("Saved data could not be read. Your inputs have not been cleared. "+err.message,true);}
+});
+window.addEventListener("storage",e=>{
+ if(e.key!==KEY&&e.key!==null)return;
+ try{const previous=persistence.snapshot().raw;refresh();render();
+ if(previous!==persistence.snapshot().raw)message("Ledger updated in another tab. Review your entry before saving.");
+ }catch(err){render();message("Saved data could not be read. No changes will be saved until storage is readable or a valid backup is restored. "+err.message,true);}
+});
 function download(text,name,mime){const a=document.createElement("a"),url=URL.createObjectURL(new Blob([text],{type:mime}));a.href=url;a.download=name;document.body.appendChild(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(url),3000);}
 $("exportJson").onclick=()=>download(JSON.stringify(db,null,2),"clavira-backup-"+today()+".json","application/json");
 $("exportStock").onclick=()=>download(L.csv([["SKU","Name","Qty","Value "+db.currency,"Alert threshold"],...L.project(db).products.map(p=>[p.sku,p.name,p.qty,L.money(p.value),p.min])]),"clavira-stock.csv","text/csv;charset=utf-8");
 $("exportSales").onclick=()=>download(L.csv([["Sale ID","Date","SKU","Quantity","Revenue "+db.currency,"Paid","Due","COGS","Gross profit","Reference"],...L.project(db).sales.map(s=>[s.id,s.date,s.sku,s.qty,L.money(s.total),L.money(s.paid),L.money(s.total-s.paid),L.money(s.cost),L.money(s.total-s.cost),s.note])]),"clavira-sales.csv","text/csv;charset=utf-8");
 $("exportLedger").onclick=()=>{const cols=["id","type","date","sku","name","min","qty","unitCost","unitPrice","paid","saleId","amount","category","note"];download(L.csv([cols,...db.entries.map(e=>cols.map(k=>["unitCost","unitPrice","paid","amount"].includes(k)&&e[k]!==undefined?L.money(e[k]):e[k]??""))]),"clavira-ledger.csv","text/csv;charset=utf-8");};
-$("restoreButton").onclick=async()=>{try{const file=$("importFile").files[0];if(!file)throw Error("Select a backup first.");if(file.size>25000000)throw Error("Backup is too large.");const next=L.restore(await file.text());if(!confirm("Replace your current ledger with "+next.entries.length+" validated entries? This cannot be undone unless you have a backup."))return;save(next);render();message("Backup restored.");}catch(e){message(e.message,true);}};
+$("restoreButton").onclick=async()=>{if(busy)return;try{const expected=persistence.snapshot().raw;const file=$("importFile").files[0];if(!file)throw Error("Select a backup first.");if(file.size>25000000)throw Error("Backup is too large.");busy=true;render();const next=L.restore(await file.text());if(!confirm("Replace your current ledger with "+next.entries.length+" validated entries? This cannot be undone unless you have a backup."))return;await save(expected,next,true);message("Backup restored.");}catch(e){message(e.message,true);}finally{busy=false;render();}};
 render();
 })();
 </script>
