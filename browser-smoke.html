@@ -1,0 +1,82 @@
+<!doctype html><html lang="en"><meta charset="utf-8"><title>Stockbook local browser smoke test</title>
+<body><h1>Stockbook v0.1.1 browser acceptance test</h1>
+<p>Run only on a fresh localhost HTTP server port, with no real ledger. The test opens two ordinary same-origin tabs and uses temporary synthetic entries.</p>
+<button id="openA">1. Open test tab A</button> <button id="openB">2. Open test tab B</button> <button id="run">3. Run checks</button>
+<pre id="output" role="status"></pre>
+<script>
+"use strict";
+const key="clavira-stockbook.v1", out=document.querySelector('#output');
+let A,B;
+function log(s){out.textContent+=s+"\n";}
+function check(ok,msg){if(!ok)throw Error(msg);}
+const wait=async(pred,label)=>{const until=Date.now()+6000;while(Date.now()<until){if(pred())return;await new Promise(r=>setTimeout(r,35));}throw Error("Timed out: "+label);};
+function safeOrigin(){check(["localhost","127.0.0.1"].includes(location.hostname)&&location.protocol==="http:"&&location.port,"Use a dedicated localhost HTTP server with an explicit port.");check(localStorage.getItem(key)===null,"A ledger already exists here. Refusing to run on this origin.");}
+function openTab(which){try{safeOrigin();const tab=window.open("index.html","stockbook-test-"+which);check(tab,"Pop-up blocked. Allow the test tab.");if(which==="A")A=tab;else B=tab;log("Opened tab "+which);}catch(e){log("FAIL: "+e.message);}}
+document.querySelector("#openA").onclick=()=>openTab("A");document.querySelector("#openB").onclick=()=>openTab("B");
+const form=w=>w.document.querySelector('form[data-type="product"]');
+const input=(w,n)=>form(w).elements.namedItem(n);
+function prepare(w,sku){w.document.querySelector('[data-page="stock"]').click();input(w,"sku").value=sku;input(w,"name").value="Synthetic "+sku;}
+const submit=w=>form(w).requestSubmit();
+const message=w=>w.document.querySelector("#message").textContent;
+const current=()=>JSON.parse(localStorage.getItem(key)||'{"entries":[]}');
+const keys=()=>current().entries.filter(e=>e.type==="product").map(e=>e.sku).sort();
+const products=w=>w.document.querySelector("#products").textContent;
+const saved=w=>/^Saved product\./.test(message(w));
+const reject=w=>/Ledger changed in another tab/.test(message(w));
+function assertKeys(skus){check(JSON.stringify(keys())===JSON.stringify([...skus].sort()),"Unexpected stored SKUs: "+keys());}
+document.querySelector("#run").onclick=async()=>{
+ document.querySelector("#run").disabled=true;let own=false,release,releaseFile,restoreText,restoreConfirm,restoreWrite,restoreRead,suppress;
+ try{
+  safeOrigin();check(A&&B&&A!==B&&!A.closed&&!B.closed,"Open both test tabs first.");check(navigator.locks&&navigator.locks.request,"Native Web Locks is unavailable.");
+  await wait(()=>A.ClaviraLedger&&B.ClaviraLedger&&form(A)&&form(B),"two apps ready");own=true;
+  prepare(A,"TEST-A");submit(A);await wait(()=>saved(A),"A saved");await wait(()=>products(B).includes("TEST-A"),"B storage event refresh");
+  prepare(B,"TEST-B");submit(B);await wait(()=>saved(B),"B saved");await wait(()=>products(A).includes("TEST-B"),"A storage event refresh");assertKeys(["TEST-A","TEST-B"]);log("PASS 1: both real tabs saved and refreshed.");
+
+  suppress=e=>{if(e.key===key)e.stopImmediatePropagation();};
+  B.addEventListener("storage",suppress,true);
+  let entered=false;const gate=new Promise(r=>release=r);
+  const holder=navigator.locks.request(key,async()=>{entered=true;await gate;});
+  await wait(()=>entered,"native lock held");
+  prepare(A,"TEST-C");prepare(B,"TEST-D");submit(A);submit(B);
+  await wait(()=>form(A).querySelector("button").disabled&&form(B).querySelector("button").disabled,"both waiting behind lock");
+  release();await holder;await wait(()=>!form(A).querySelector("button").disabled&&!form(B).querySelector("button").disabled,"both settled");
+  const loser=reject(A)?A:B,winner=loser===A?B:A,missing=loser===A?"TEST-C":"TEST-D";
+  check(reject(loser)&&saved(winner),"Exactly one stale writer should be rejected.");
+  check(input(loser,"sku").value===missing&&input(winner,"sku").value==="","Rejected input must stay, successful input clears.");
+  check(keys().length===3,"One new SKU should survive the first pair.");
+  B.removeEventListener("storage",suppress,true);submit(loser);await wait(()=>saved(loser),"stale retry saved");assertKeys(["TEST-A","TEST-B","TEST-C","TEST-D"]);log("PASS 2: truly queued concurrent writes, delayed event, retained input, and successful retry.");
+
+  await wait(()=>products(A).includes("TEST-D")&&products(B).includes("TEST-C"),"both views fresh");
+  const before=JSON.stringify(current());B.document.querySelector('[data-page="backup"]').click();
+  const upload=B.document.querySelector("#importFile"),dt=new B.DataTransfer();dt.items.add(new B.File([before],"synthetic.json",{type:"application/json"}));upload.files=dt.files;
+  const oldText=B.File.prototype.text;restoreText=()=>{B.File.prototype.text=oldText;};
+  let reading=false;B.File.prototype.text=function(){reading=true;return new Promise(r=>releaseFile=()=>r(before));};
+  const oldConfirm=B.confirm;restoreConfirm=()=>{B.confirm=oldConfirm;};B.confirm=()=>true;
+  B.document.querySelector("#restoreButton").click();await wait(()=>reading,"backup read delayed");
+  prepare(A,"TEST-E");submit(A);await wait(()=>saved(A),"save during backup read");releaseFile();
+  await wait(()=>reject(B),"stale restore rejected");assertKeys(["TEST-A","TEST-B","TEST-C","TEST-D","TEST-E"]);
+  restoreText();restoreText=null;B.document.querySelector("#restoreButton").click();await wait(()=>/Backup restored/.test(message(B)),"explicit retry restored");
+  assertKeys(["TEST-A","TEST-B","TEST-C","TEST-D"]);restoreConfirm();restoreConfirm=null;log("PASS 3: stale asynchronous restore rejected; deliberate retry restored the selected backup.");
+
+  await wait(()=>!products(A).includes("TEST-E"),"A sees restored backup");
+  const oldWrite=A.Storage.prototype.setItem;restoreWrite=()=>{A.Storage.prototype.setItem=oldWrite;};
+  A.Storage.prototype.setItem=function(k,v){if(k===key)throw new DOMException("Test quota failure","QuotaExceededError");return oldWrite.call(this,k,v);};
+  prepare(A,"TEST-Q");submit(A);await wait(()=>/could not save/.test(message(A)),"write failure");
+  check(input(A,"sku").value==="TEST-Q"&&!form(A).querySelector("button").disabled,"Quota failure must retain input and allow retry.");check(!keys().includes("TEST-Q"),"Failed write must not persist.");
+  restoreWrite();restoreWrite=null;submit(A);await wait(()=>saved(A),"quota recovery");check(keys().includes("TEST-Q"),"Quota retry did not persist.");
+  const oldRead=A.Storage.prototype.getItem;restoreRead=()=>{A.Storage.prototype.getItem=oldRead;};
+  A.Storage.prototype.getItem=function(k){if(k===key)throw new DOMException("Test read failure","SecurityError");return oldRead.call(this,k);};
+  prepare(A,"TEST-R");submit(A);await wait(()=>/storage is unavailable/.test(message(A)),"read failure");
+  check(input(A,"sku").value==="TEST-R"&&!A.document.querySelector("#retryStorage").hidden,"Read failure must preserve input and expose retry.");check(!keys().includes("TEST-R"),"Failed read must not persist.");
+  restoreRead();restoreRead=null;A.document.querySelector("#retryStorage").click();await wait(()=>!form(A).querySelector("button").disabled,"storage recovered");submit(A);await wait(()=>saved(A),"read retry saved");check(keys().includes("TEST-R"),"Read retry did not persist.");log("PASS 4: simulated write quota and read denial retained the entry and recovered without data loss.");
+  log("ALL REAL-BROWSER CHECKS PASSED.");
+ }catch(e){log("FAIL: "+e.message);}
+ finally{
+  release?.();releaseFile?.();
+  if(restoreText)restoreText();if(restoreConfirm)restoreConfirm();if(restoreWrite)restoreWrite();if(restoreRead)restoreRead();
+  if(suppress&&B&&!B.closed)B.removeEventListener("storage",suppress,true);
+  if(own){A.close();B.close();localStorage.removeItem(key);}
+  document.querySelector("#run").disabled=false;
+ }
+};
+</script></body></html>

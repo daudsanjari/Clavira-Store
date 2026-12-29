@@ -14,6 +14,7 @@
 </nav>
 <main>
 <div id="message" role="status" class="message" hidden></div>
+<button id="retryStorage" type="button" hidden>Retry browser storage</button>
 <section id="overview" role="tabpanel">
 <h2>Overview</h2><p>All recorded activity, independent of cash received.</p>
 <div id="cards" class="cards"></div>
@@ -37,7 +38,7 @@
 <section id="backup" role="tabpanel" hidden><h2>Backup and settings</h2><p>Records stay in your browser profile. Save regular JSON backups before switching devices, clearing browser data or updating this file. No data is sent to Clavira.</p><div class="panel"><h3>Currency</h3><label>Currency <select id="currency"><option>AED</option><option>USD</option><option>INR</option><option>EUR</option><option>GBP</option><option>SAR</option></select></label><p class="muted">Currency can be set only for an empty ledger. No automatic FX conversions.</p></div>
 <div class="panel"><h3>Export</h3><div class="actions"><button id="exportJson" class="primary">Download JSON backup</button><button id="exportStock">Stock CSV</button><button id="exportSales">Sales CSV</button><button id="exportLedger">Full ledger CSV</button></div></div>
 <div class="panel"><h3>Restore a backup</h3><p>Restoring replaces the current ledger. First download your current backup. Only choose a JSON file you trust.</p><input type="file" id="importFile" accept=".json,application/json" aria-label="Select backup file"><button id="restoreButton" type="button">Validate &amp; restore</button></div>
-<div class="panel"><h3>About</h3><p>Clavira Stockbook v0.1.0 · MIT license. This is a compact single-device operational ledger, not certified accounting, tax, payroll or invoicing software.</p></div></section>
-</main><footer>Clavira Stockbook · v0.1.0 · No third-party trackers</footer>
-<script>/* LEDGER */</script><script>/* APP */</script>
+<div class="panel"><h3>About</h3><p>Clavira Stockbook v0.1.1 · MIT license. This is a compact single-device operational ledger, not certified accounting, tax, payroll or invoicing software.</p></div></section>
+</main><footer>Clavira Stockbook · v0.1.1 · No third-party trackers</footer>
+<script>/* LEDGER */</script><script>/* PERSISTENCE */</script><script>/* APP */</script>
 </body></html>
